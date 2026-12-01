@@ -25,6 +25,12 @@ defmodule PhoenixReplay.Telemetry do
       raised while handling an event, which was not recorded. Metadata:
       `%{collector: module, event: [atom], kind: atom, reason: term,
       stacktrace: list}`.
+    * `[:phoenix_replay, :recorder, :exception]` — `PhoenixReplay.Recorder`
+      raised, threw or exited while starting or in one of its hooks, and
+      stopped recording the session; the view goes on unrecorded.
+      Metadata: `%{view: module, stage: :mount | :handle_params |
+      :handle_event | :handle_info | :after_render, kind: atom, reason:
+      term, stacktrace: list}`.
   """
 
   alias PhoenixReplay.Recording
@@ -69,6 +75,18 @@ defmodule PhoenixReplay.Telemetry do
     :telemetry.execute([:phoenix_replay, :collector, :exception], %{}, %{
       collector: collector,
       event: event,
+      kind: kind,
+      reason: reason,
+      stacktrace: stacktrace
+    })
+  end
+
+  @doc "Emits `[:phoenix_replay, :recorder, :exception]`."
+  @spec recorder_failed(module(), atom(), atom(), term(), Exception.stacktrace()) :: :ok
+  def recorder_failed(view, stage, kind, reason, stacktrace) do
+    :telemetry.execute([:phoenix_replay, :recorder, :exception], %{}, %{
+      view: view,
+      stage: stage,
       kind: kind,
       reason: reason,
       stacktrace: stacktrace

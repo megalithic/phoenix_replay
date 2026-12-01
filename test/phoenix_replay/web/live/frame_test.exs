@@ -81,7 +81,7 @@ defmodule PhoenixReplay.Web.Live.FrameTest do
     assert html =~ ~s(minlength="5")
     assert html =~ ~s(maxlength="80")
     assert html =~ " required"
-    refute html =~ "Could not render"
+    refute html =~ "Replay could not redraw"
 
     {:ok, player, _html} = live(build_conn(), "/replay/regex-form")
     player |> element(~s(button[role="tab"]), "State") |> render_click()
@@ -292,7 +292,7 @@ defmodule PhoenixReplay.Web.Live.FrameTest do
     })
 
     {:ok, view, html} = live(build_conn(), "/replay/unrenderable/frame")
-    assert html =~ "Could not render"
+    assert html =~ "Replay could not redraw"
     assert_push_event(view, "phx_replay:root", %{attributes: %{"data-replay-frame" => "error"}})
 
     recording = Fixtures.counter_recording(id: "running")
@@ -324,7 +324,7 @@ defmodule PhoenixReplay.Web.Live.FrameTest do
 
     assert_receive {Channel, {:unrecorded, [:count]}}
     html = render(view)
-    refute html =~ "Could not render"
+    refute html =~ "Replay could not redraw"
     assert html =~ ~s(<span id="count"></span>)
 
     # Moving on, it stays unrecorded: the player is not told otherwise.
@@ -410,7 +410,7 @@ defmodule PhoenixReplay.Web.Live.FrameTest do
 
     seek("c3", 1)
     html = render(view)
-    assert html =~ "Could not render PhoenixReplay.Test.Live.Form"
+    assert html =~ "Replay could not redraw PhoenixReplay.Test.Live.Form"
     assert Process.alive?(view.pid)
 
     seek("c3", 0)
@@ -534,7 +534,7 @@ defmodule PhoenixReplay.Web.Live.FrameTest do
     {:ok, _view, html} = live(build_conn(), "/replay/sanitized-upload/frame?channel=c-sanitized")
 
     assert_receive {Channel, {:unrecorded, [{:uploads, :csv}, {:streams, :rows}]}}
-    refute html =~ "Could not render"
+    refute html =~ "Replay could not redraw"
     assert html =~ ~s(name="csv")
   end
 
@@ -623,7 +623,7 @@ defmodule PhoenixReplay.Web.Live.FrameTest do
       :sys.get_state(view.pid)
       html = render(view)
       assert html =~ ~s(name="csv"), "at event #{index}"
-      refute html =~ "Could not render", "at event #{index}"
+      refute html =~ "Replay could not redraw", "at event #{index}"
     end
 
     assert texts(render(view), "#rows li") == ["x"]
@@ -648,7 +648,7 @@ defmodule PhoenixReplay.Web.Live.FrameTest do
     {:ok, view, html} = live(build_conn(), "/replay/#{id}/frame?channel=c-unstreamed")
 
     assert_receive {Channel, {:unrecorded, [{:uploads, :csv}, {:streams, :rows}]}}
-    refute html =~ "Could not render"
+    refute html =~ "Replay could not redraw"
     assert texts(html, "#rows li") == []
     assert texts(html, "#note-list li") == []
     assert html =~ ~s(name="csv")
@@ -656,7 +656,7 @@ defmodule PhoenixReplay.Web.Live.FrameTest do
 
     seek("c-unstreamed", 4)
     :sys.get_state(view.pid)
-    refute render(view) =~ "Could not render"
+    refute render(view) =~ "Replay could not redraw"
     refute_receive {Channel, {:unrecorded, _keys}}
   end
 
@@ -669,7 +669,7 @@ defmodule PhoenixReplay.Web.Live.FrameTest do
     {:ok, view, html} = live(build_conn(), "/replay/#{id}/frame?channel=c5")
     assert html =~ "<h2>Notes</h2>"
     assert html =~ ~s(<p class="body">Inner content</p>)
-    refute html =~ "Could not render"
+    refute html =~ "Replay could not redraw"
 
     replay_at = fn index ->
       seek("c5", index)
@@ -680,7 +680,7 @@ defmodule PhoenixReplay.Web.Live.FrameTest do
     html = replay_at.(length(recording.events) - 1)
     assert html =~ ~s(<span class="opened">2</span>)
     assert html =~ ~s(<p class="body">Inner content</p>)
-    refute html =~ "Could not render"
+    refute html =~ "Replay could not redraw"
 
     after_one_click =
       Enum.find_index(
@@ -691,7 +691,7 @@ defmodule PhoenixReplay.Web.Live.FrameTest do
     html = replay_at.(after_one_click)
     assert html =~ ~s(<span class="opened">1</span>)
     assert html =~ ~s(<p class="body">Inner content</p>)
-    refute html =~ "Could not render"
+    refute html =~ "Replay could not redraw"
   end
 
   test "waits for a live session from the player instead of reading the buffer" do

@@ -39,21 +39,33 @@ defmodule PhoenixReplay.Recorder do
   `replayRecorder/1` starts on it and sends pointer batches and client
   state back, which the recorder records and halts; see
   `PhoenixReplay.Capture.Pointer` and `PhoenixReplay.Capture.State`.
+
+  Recording never breaks the view. When starting or any of its hooks
+  raises, throws or exits, as a custom sanitizer can, the recorder logs
+  the failure at the error level, without its values, emits
+  `[:phoenix_replay, :recorder, :exception]` and stops recording that
+  session; the view goes on as if it had never been recorded. What was
+  recorded until then, the error log included, is saved as usual when the
+  view exits. Its `handle_event` hook stays attached, to swallow the
+  batches the browser still sends.
   """
 
   import Phoenix.LiveView,
     only: [
       attach_hook: 4,
       connected?: 1,
+      detach_hook: 3,
       get_connect_info: 2,
       get_connect_params: 1,
       push_event: 3,
       put_private: 3
     ]
 
-  alias PhoenixReplay.{Config, Migration, Recording}
+  alias PhoenixReplay.{Config, Migration, Recording, Telemetry}
   alias PhoenixReplay.Capture.{Assigns, Browser, Pointer, State, Streams}
   alias PhoenixReplay.Session.{Buffer, Monitor}
+
+  require Logger
 
   @private :phoenix_replay
   @record_event "phx_replay:record"
@@ -92,7 +104,7 @@ defmodule PhoenixReplay.Recorder do
     config = Config.load(opts)
 
     if connected?(socket) and sampled?(config.sample_rate) and memory?(config.max_memory),
-      do: {:cont, start(socket, params, session, config)},
+      do: {:cont, guarded(socket, :mount, fn -> start(socket, params, session, config) end)},
       else: {:cont, socket}
   end
 
@@ -156,6 +168,49 @@ defmodule PhoenixReplay.Recorder do
     |> attach_hook(@private, :after_render, &after_render/1)
   end
 
+  # credo:disable-for-next-line ExSlop.Check.Warning.BlanketRescue
+  defp guarded(socket, stage, fun) do
+    fun.()
+  catch
+    kind, reason -> stop_recording(socket, stage, kind, reason, __STACKTRACE__)
+  end
+
+  # The failure is logged while the session still records, so the saved
+  # recording shows it. Values can hold personal data: only the kind, the
+  # exception's name and the stacktrace without arguments are logged.
+  defp stop_recording(socket, stage, kind, reason, stacktrace) do
+    Logger.error(
+      "PhoenixReplay: stopped recording #{inspect(socket.view)} after its #{stage} failed " <>
+        "with #{describe(kind, reason)}; the view goes on unrecorded\n" <>
+        Exception.format_stacktrace(Enum.map(stacktrace, &without_arguments/1))
+    )
+
+    :ok = Telemetry.recorder_failed(socket.view, stage, kind, reason, stacktrace)
+
+    # Starting can fail after the session opened and before it was watched.
+    with {:ok, id, _sanitizer} <- Buffer.session(self()), do: Monitor.watch(self(), id)
+    :ok = Buffer.stop(self())
+
+    socket
+    |> detach_hook(@private, :handle_params)
+    |> detach_hook(@private, :handle_info)
+    |> detach_hook(@private, :after_render)
+    |> Map.update!(:private, &Map.delete(&1, @private))
+  end
+
+  defp describe(:error, reason) do
+    case Exception.normalize(:error, reason) do
+      %{__struct__: module} -> inspect(module)
+    end
+  end
+
+  defp describe(kind, _reason), do: "a #{kind}"
+
+  defp without_arguments({module, function, args, location}) when is_list(args),
+    do: {module, function, length(args), location}
+
+  defp without_arguments(entry), do: entry
+
   # LiveViews rendered with live_render/3 have no params and cannot take a
   # handle_params hook.
   defp attach_params_hook(socket, :not_mounted_at_router), do: socket
@@ -163,42 +218,48 @@ defmodule PhoenixReplay.Recorder do
   defp attach_params_hook(socket, _params),
     do: attach_hook(socket, @private, :handle_params, &handle_params/3)
 
-  defp handle_event(@pointer_event, params, socket) do
-    case socket.private[@private] do
-      %{pointer: %{} = pointer} -> Pointer.capture(self(), params, pointer)
-      _not_recording -> :ok
-    end
-
-    {:halt, socket}
-  end
-
-  defp handle_event(@viewport_event, params, socket) do
-    :ok = Browser.viewport(params)
-    {:halt, socket}
-  end
-
-  defp handle_event(@state_event, params, socket) do
-    case socket.private[@private] do
-      %{state: %{} = state} -> State.capture(self(), params, state)
-      _not_recording -> :ok
-    end
-
-    {:halt, socket}
+  defp handle_event(name, params, socket)
+       when name in [@pointer_event, @viewport_event, @state_event] do
+    {:halt, guarded(socket, :handle_event, fn -> capture(name, params, socket) end)}
   end
 
   # The app's own events are recorded from LiveView's telemetry, whatever
   # hooks handle them; see PhoenixReplay.Capture.ViewEvents.
   defp handle_event(_name, _params, socket), do: {:cont, socket}
 
+  defp capture(@pointer_event, params, socket) do
+    case socket.private[@private] do
+      %{pointer: %{} = pointer} -> Pointer.capture(self(), params, pointer)
+      _not_recording -> :ok
+    end
+
+    socket
+  end
+
+  defp capture(@viewport_event, params, socket) do
+    :ok = Browser.viewport(params)
+    socket
+  end
+
+  defp capture(@state_event, params, socket) do
+    case socket.private[@private] do
+      %{state: %{} = state} -> State.capture(self(), params, state)
+      _not_recording -> :ok
+    end
+
+    socket
+  end
+
   defp handle_params(params, uri, socket) do
+    {:cont, guarded(socket, :handle_params, fn -> record_params(params, uri, socket) end)}
+  end
+
+  defp record_params(params, uri, socket) do
     %{sanitizer: sanitizer} = socket.private[@private]
 
-    socket =
-      socket
-      |> capture_url(uri)
-      |> record(:params, %{params: sanitizer.sanitize_params(params), uri: uri})
-
-    {:cont, socket}
+    socket
+    |> capture_url(uri)
+    |> record(:params, %{params: sanitizer.sanitize_params(params), uri: uri})
   end
 
   defp capture_url(%{private: %{@private => %{url?: false} = state}} = socket, uri) do
@@ -208,9 +269,13 @@ defmodule PhoenixReplay.Recorder do
 
   defp capture_url(socket, _uri), do: socket
 
-  defp handle_info(message, socket), do: {:cont, record(socket, :info, %{tag: tag(message)})}
+  defp handle_info(message, socket),
+    do:
+      {:cont,
+       guarded(socket, :handle_info, fn -> record(socket, :info, %{tag: tag(message)}) end)}
 
-  defp after_render(socket), do: socket |> capture_layout() |> record_render()
+  defp after_render(socket),
+    do: guarded(socket, :after_render, fn -> socket |> capture_layout() |> record_render() end)
 
   # Streams were taken as the render started, before LiveView's hooks
   # cleared them; see PhoenixReplay.Capture.Streams.

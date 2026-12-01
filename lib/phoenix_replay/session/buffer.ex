@@ -112,6 +112,17 @@ defmodule PhoenixReplay.Session.Buffer do
   end
 
   @doc """
+  Stops recording `pid`: later events from it, its tasks and its
+  collectors are not recorded. The session stays buffered until it is
+  closed.
+  """
+  @spec stop(pid()) :: :ok
+  def stop(pid) do
+    :ets.delete(@table, {:process, pid})
+    :ok
+  end
+
+  @doc """
   Appends an event to the session recorded by `pid`.
 
   Returns `:full` once the session reached its `:max_events`, and `:error`

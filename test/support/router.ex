@@ -42,6 +42,11 @@ defmodule PhoenixReplay.Test.Router do
       live "/hooked/counter", PhoenixReplay.Test.Live.Counter
     end
 
+    live_session :broken_sanitizer,
+      on_mount: [{PhoenixReplay.Recorder, sanitizer: PhoenixReplay.Test.RaisingSanitizer}] do
+      live "/broken/counter", PhoenixReplay.Test.Live.Counter
+    end
+
     live_session :unsampled, on_mount: [{PhoenixReplay.Recorder, sample_rate: 0.0}] do
       live "/unsampled/counter", PhoenixReplay.Test.Live.Counter
     end

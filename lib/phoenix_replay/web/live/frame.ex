@@ -157,7 +157,10 @@ defmodule PhoenixReplay.Web.Live.Frame do
   def render(assigns) do
     ~H"""
     <div style="padding: 2rem; color: #737373; text-align: center; font-family: system-ui, sans-serif;">
-      <p>Could not render {inspect(@phoenix_replay_frame.view)} at this point.</p>
+      <p>
+        Replay could not redraw {inspect(@phoenix_replay_frame.view)} at this point. The replay
+        drew this message, not the recorded page.
+      </p>
       <p style="font-size: 0.875rem;">{@phoenix_replay_frame.error}</p>
     </div>
     """

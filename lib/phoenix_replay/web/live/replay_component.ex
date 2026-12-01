@@ -61,8 +61,12 @@ defmodule PhoenixReplay.Web.Live.ReplayComponent do
         assigns = assign(assigns, :message, message)
 
         ~H"""
-        <div style="padding: 0.5rem; color: #737373; border: 1px dashed #d4d4d4;">
-          Could not render {inspect(@__replay_module__)}: {@message}
+        <div
+          data-replay-error
+          style="padding: 0.5rem; color: #737373; border: 1px dashed #d4d4d4;"
+        >
+          Replay could not redraw {inspect(@__replay_module__)} here: {@message}. The replay
+          drew this box, not the recorded page.
         </div>
         """
     end

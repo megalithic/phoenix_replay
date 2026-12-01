@@ -107,6 +107,64 @@ defmodule PhoenixReplay.RecorderTest do
     assert length(events) == 3
   end
 
+  describe "a failing recorder" do
+    import ExUnit.CaptureLog
+
+    setup do
+      ref =
+        :telemetry_test.attach_event_handlers(self(), [[:phoenix_replay, :recorder, :exception]])
+
+      on_exit(fn -> :telemetry.detach(ref) end)
+      %{ref: ref}
+    end
+
+    test "stops recording and leaves the view working", %{sessions: sessions, ref: ref} do
+      {:ok, view, _html, id} = Sessions.live(sessions, build_conn(), "/broken/counter")
+      render_click(view, "inc")
+
+      log =
+        capture_log(fn -> assert render_click(view, "inc") =~ ~s(<span id="count">2</span>) end)
+
+      assert log =~ "stopped recording PhoenixReplay.Test.Live.Counter after its after_render"
+      assert log =~ "RuntimeError"
+      refute log =~ "broken sanitizer"
+
+      assert_received {[:phoenix_replay, :recorder, :exception], ^ref, %{},
+                       %{view: PhoenixReplay.Test.Live.Counter, stage: :after_render}}
+
+      assert render_click(view, "inc") =~ ~s(<span id="count">3</span>)
+      send(view.pid, :reset)
+      assert render(view) =~ ~s(<span id="count">0</span>)
+      assert Process.alive?(view.pid)
+      refute Map.has_key?(:sys.get_state(view.pid).socket.private, :phoenix_replay)
+
+      {:ok, recording} = Buffer.fetch(id)
+
+      assert [0, 1] =
+               for(
+                 %Event{type: :render, data: %{assigns: %{count: c}}} <- recording.events,
+                 do: c
+               )
+
+      refute Enum.any?(recording.events, &(&1.type == :info))
+
+      GenServer.stop(view.pid)
+      assert Sessions.await(sessions, id) == :persisted
+    end
+
+    test "leaves the view unrecorded when starting fails", %{ref: ref} do
+      log =
+        capture_log(fn ->
+          {:ok, view, _html} = live(build_conn(), "/broken/counter?count=2")
+          assert render_click(view, "inc") =~ ~s(<span id="count">1</span>)
+          refute Map.has_key?(:sys.get_state(view.pid).socket.private, :phoenix_replay)
+        end)
+
+      assert log =~ "after its mount failed with RuntimeError"
+      assert_received {[:phoenix_replay, :recorder, :exception], ^ref, %{}, %{stage: :mount}}
+    end
+  end
+
   test "records only the sampled share of sessions" do
     {:ok, view, _html} = live(build_conn(), "/unsampled/counter")
     render_click(view, "inc")
