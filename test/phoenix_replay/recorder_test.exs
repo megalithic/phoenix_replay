@@ -139,6 +139,7 @@ defmodule PhoenixReplay.RecorderTest do
       assert render_hook(view, Pointer.event(), %{}) =~ ~s(<span id="count">0</span>)
       refute Map.has_key?(:sys.get_state(view.pid).socket.private, :phoenix_replay)
       assert Buffer.session(view.pid) == :error
+      assert Buffer.attribute([self(), view.pid]) == :error
 
       GenServer.stop(view.pid)
       assert Sessions.await(sessions, id) == :persisted
