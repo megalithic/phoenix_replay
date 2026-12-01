@@ -208,7 +208,7 @@ defmodule PhoenixReplay.MixProject do
         &build_client/1,
         "cmd rm -f priv/static/manifest.json"
       ],
-      # The bundle in priv/static is not tracked, so every package builds it.
+      # Every package rebuilds the committed bundle in priv/static first.
       # The build runs in its own mix process: compiling here would prune the
       # Hex archive from the code path before the Hex task runs.
       "hex.build": ["cmd mix assets.build", "hex.build"],
