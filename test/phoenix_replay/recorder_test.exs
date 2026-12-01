@@ -6,6 +6,7 @@ defmodule PhoenixReplay.RecorderTest do
 
   alias PhoenixReplay.{Recorder, Recording, Storage}
   alias PhoenixReplay.Session.Buffer
+  alias PhoenixReplay.Capture.Pointer
   alias PhoenixReplay.Recording.{Event, Timeline}
   alias PhoenixReplay.Test.{Fixtures, Sessions}
 
@@ -135,10 +136,14 @@ defmodule PhoenixReplay.RecorderTest do
       assert render_click(view, "inc") =~ ~s(<span id="count">3</span>)
       send(view.pid, :reset)
       assert render(view) =~ ~s(<span id="count">0</span>)
-      assert Process.alive?(view.pid)
+      assert render_hook(view, Pointer.event(), %{}) =~ ~s(<span id="count">0</span>)
       refute Map.has_key?(:sys.get_state(view.pid).socket.private, :phoenix_replay)
+      assert Buffer.session(view.pid) == :error
 
-      {:ok, recording} = Buffer.fetch(id)
+      GenServer.stop(view.pid)
+      assert Sessions.await(sessions, id) == :persisted
+      assert Buffer.fetch(id) == :error
+      assert {:ok, recording} = Storage.fetch(Fixtures.storage(), id)
 
       assert [0, 1] =
                for(
@@ -147,9 +152,52 @@ defmodule PhoenixReplay.RecorderTest do
                )
 
       refute Enum.any?(recording.events, &(&1.type == :info))
+    end
 
-      GenServer.stop(view.pid)
-      assert Sessions.await(sessions, id) == :persisted
+    test "survives a throw and an exit as it does a raise", %{sessions: sessions, ref: ref} do
+      for {event, count, kind} <- [{"dec", "-1", :throw}, {"notify", "0", :exit}] do
+        {:ok, view, _html, id} = Sessions.live(sessions, build_conn(), "/broken/counter")
+
+        log =
+          capture_log(fn ->
+            assert render_click(view, event) =~ ~s(<span id="count">#{count}</span>)
+          end)
+
+        assert log =~ "failed with a #{kind}"
+        assert_received {[:phoenix_replay, :recorder, :exception], ^ref, %{}, %{kind: ^kind}}
+        assert render_click(view, "inc") =~ "count"
+        GenServer.stop(view.pid)
+        assert Sessions.await(sessions, id) == :persisted
+      end
+    end
+
+    test "saves or discards a session that fails on its first render", %{ref: ref} do
+      outcomes =
+        :telemetry_test.attach_event_handlers(self(), [
+          [:phoenix_replay, :recording, :persisted],
+          [:phoenix_replay, :recording, :discarded]
+        ])
+
+      on_exit(fn -> :telemetry.detach(outcomes) end)
+
+      log =
+        capture_log(fn ->
+          {:ok, view, _html} = live(build_conn(), "/broken/form")
+          assert render_change(view, "validate", %{"name" => "dan"}) =~ "Hello DAN"
+          assert Buffer.session(view.pid) == :error
+          assert [id] = for({id, pid} <- Buffer.sessions(), pid == view.pid, do: id)
+          GenServer.stop(view.pid)
+          send(self(), {:opened, id})
+        end)
+
+      assert_received {:opened, id}
+      assert log =~ "after its after_render failed with RuntimeError"
+
+      assert_received {[:phoenix_replay, :recorder, :exception], ^ref, %{},
+                       %{view: PhoenixReplay.Test.Live.Form, stage: :after_render}}
+
+      assert_receive {[:phoenix_replay, :recording, _outcome], ^outcomes, _measures, %{id: ^id}}
+      assert Buffer.fetch(id) == :error
     end
 
     test "leaves the view unrecorded when starting fails", %{ref: ref} do
@@ -162,6 +210,27 @@ defmodule PhoenixReplay.RecorderTest do
 
       assert log =~ "after its mount failed with RuntimeError"
       assert_received {[:phoenix_replay, :recorder, :exception], ^ref, %{}, %{stage: :mount}}
+    end
+
+    test "leaves the view working when the buffer itself is gone", %{sessions: sessions} do
+      {:ok, view, _html, id} = Sessions.live(sessions, build_conn(), "/broken/counter")
+
+      log =
+        capture_log(fn ->
+          :ets.rename(Buffer, :phoenix_replay_buffer_away)
+
+          try do
+            assert render_click(view, "inc") =~ ~s(<span id="count">1</span>)
+          after
+            :ets.rename(:phoenix_replay_buffer_away, Buffer)
+          end
+        end)
+
+      assert log =~ "after its after_render failed with ArgumentError"
+      assert render_click(view, "inc") =~ ~s(<span id="count">2</span>)
+      refute Map.has_key?(:sys.get_state(view.pid).socket.private, :phoenix_replay)
+      GenServer.stop(view.pid)
+      assert Sessions.await(sessions, id) == :persisted
     end
   end
 

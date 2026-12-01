@@ -186,16 +186,21 @@ defmodule PhoenixReplay.Recorder do
     )
 
     :ok = Telemetry.recorder_failed(socket.view, stage, kind, reason, stacktrace)
-
-    # Starting can fail after the session opened and before it was watched.
-    with {:ok, id, _sanitizer} <- Buffer.session(self()), do: Monitor.watch(self(), id)
-    :ok = Buffer.stop(self())
+    release_session()
 
     socket
     |> detach_hook(@private, :handle_params)
     |> detach_hook(@private, :handle_info)
     |> detach_hook(@private, :after_render)
     |> Map.update!(:private, &Map.delete(&1, @private))
+  end
+
+  # The buffer itself may be what failed, so letting go of it is best effort.
+  # credo:disable-for-next-line ExSlop.Check.Warning.BlanketRescue
+  defp release_session do
+    Buffer.stop(self())
+  catch
+    _kind, _reason -> :ok
   end
 
   defp describe(:error, reason) do
